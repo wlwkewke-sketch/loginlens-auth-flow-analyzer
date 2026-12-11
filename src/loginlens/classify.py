@@ -9,11 +9,12 @@ flags win over the keyword heuristics.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
+
+from loginlens import _safe_json as safe_json
 
 _LOGIN_TOKENS = {"login", "signin", "sign_in", "log_in", "authenticate"}
 _MFA_TOKENS = {"mfa", "2fa", "otp", "totp", "twofactor", "authenticator"}
@@ -296,7 +297,7 @@ def load_config(path: Path) -> ClassifierConfig:
     except UnicodeDecodeError as exc:
         raise ValueError(f"config {path} is not valid UTF-8 text: {exc}") from exc
     try:
-        document = json.loads(text)
+        document = safe_json.loads(text)
     except RecursionError as exc:
         raise ValueError(f"config {path} is not valid JSON: nested too deeply") from exc
     except ValueError as exc:

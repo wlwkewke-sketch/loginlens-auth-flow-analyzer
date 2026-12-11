@@ -12,13 +12,14 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-import json
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
+
+from loginlens import _safe_json as safe_json
 
 
 class HarFormatError(ValueError):
@@ -427,7 +428,7 @@ class Entry:
         if not self.response_text:
             return None
         try:
-            return json.loads(self.response_text)
+            return safe_json.loads(self.response_text)
         except (ValueError, TypeError, RecursionError):
             return None
 
@@ -516,7 +517,7 @@ def parse_entry(raw: object, har_index: int) -> Entry | MalformedEntry:
             else:
                 # JSON body: record field names only, never values.
                 try:
-                    parsed_body = json.loads(text)
+                    parsed_body = safe_json.loads(text)
                 except (ValueError, RecursionError):
                     parsed_body = None
                 if isinstance(parsed_body, dict):
@@ -610,7 +611,7 @@ def load_har(path: Path) -> tuple[list[Entry], list[MalformedEntry]]:
     except UnicodeDecodeError as exc:
         raise HarFormatError(f"{path} is not valid UTF-8 text: {exc}") from exc
     try:
-        document = json.loads(text)
+        document = safe_json.loads(text)
     except RecursionError as exc:
         raise HarFormatError(f"{path} is not valid JSON: nested too deeply") from exc
     except ValueError as exc:

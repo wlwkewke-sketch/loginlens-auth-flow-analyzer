@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
+from loginlens import _safe_json as safe_json
 from loginlens.classify import (
     TOKEN_IN_QUERY_NAMES,
     ClassifierConfig,
@@ -307,7 +308,7 @@ def _decode_jwt(value: str) -> tuple[dict, dict] | None:
         padded = part + "=" * (-len(part) % 4)
         try:
             raw_bytes = base64.urlsafe_b64decode(padded.encode("ascii"))
-            parsed = json.loads(raw_bytes.decode("utf-8"))
+            parsed = safe_json.loads(raw_bytes.decode("utf-8"))
         except (ValueError, TypeError, binascii.Error, UnicodeDecodeError, RecursionError):
             return None
         if not isinstance(parsed, dict):
