@@ -1930,3 +1930,207 @@ def test_human_output_starts_with_verdict_and_shows_why_and_next_step(capsys):
     assert "need your attention" in out.splitlines()[0]
     assert "Why:" in out
     assert "Next step:" in out
+
+
+def _empty_sig_jwt(header, payload):
+    return f"{_b64url_part(header)}.{_b64url_part(payload)}."
+
+
+def test_jwt_alg_none_with_empty_signature_flagged_signed_alg_empty_ignored():
+    none_token = _empty_sig_jwt(
+        {"alg": "none", "typ": "JWT"}, {"sub": "user-1", "exp": 2000000000}
+    )
+    entries = [
+        _jwt_entry(none_token),
+        har_entry(
+            "GET",
+            "https://api.example.test/me",
+            req_headers=[{"name": "Authorization", "value": f"Bearer {none_token}"}],
+            body="{}",
+        ),
+    ]
+    report = report_from(entries)
+    assert "JWT_ALG_NONE" in codes(report)
+    assert "JWT_MISSING_EXP" not in codes(report)
+    assert none_token not in json.dumps(report)
+
+    upper_token = _empty_sig_jwt({"alg": "NONE"}, {"sub": "user-2", "exp": 2000000000})
+    report = report_from([_jwt_entry(upper_token)])
+    assert "JWT_ALG_NONE" in codes(report)
+
+    # An empty signature with a signing alg is not alg=none and stays ignored.
+    signed_token = _empty_sig_jwt({"alg": "RS256"}, {"sub": "user-3", "exp": 2000000000})
+    report = report_from([_jwt_entry(signed_token)])
+    assert not any(code.startswith("JWT_") for code in codes(report))
+
+
+def test_jwt_carried_in_session_cookie_is_inspected():
+    token = _make_jwt(
+        {"alg": "none", "typ": "JWT"}, {"sub": "SECRET-cookie-subject", "exp": 1700000000}
+    )
+    login = login_post(
+        status=302,
+        resp_headers=[
+            {"name": "Location", "value": "/dashboard"},
+            {
+                "name": "Set-Cookie",
+                "value": f"session={token}; Path=/; Secure; HttpOnly",
+            },
+        ],
+    )
+    login["startedDateTime"] = "2026-01-01T10:00:00.000Z"
+    dash = har_entry(
+        "GET",
+        "https://app.example.test/dashboard",
+        req_headers=cookie_header(f"session={token}"),
+        body="dash",
+    )
+    dash["startedDateTime"] = "2026-01-01T10:01:00.000Z"
+    report = report_from([login, dash])
+    assert "JWT_ALG_NONE" in codes(report)
+    assert "JWT_EXPIRED" in codes(report)
+    finding = next(f for f in report["findings"] if f["code"] == "JWT_ALG_NONE")
+    assert "session cookie" in " ".join(finding["evidence"])
+    assert token not in json.dumps(report)
+    assert "SECRET-cookie-subject" not in json.dumps(report)
+
+
+def test_logon_and_endsession_paths_are_auth_boundaries():
+    entries = [
+        har_entry(
+            "GET",
+            "https://app.example.test/Account/LogOn",
+            resp_headers=set_cookie_header(
+                "session=SECRET-logon-1; Path=/; Secure; HttpOnly"
+            ),
+        ),
+        har_entry(
+            "POST",
+            "https://app.example.test/Account/LogOn",
+            status=302,
+            req_headers=cookie_header("session=SECRET-logon-1"),
+            resp_headers=[{"name": "Location", "value": "/dashboard"}],
+            post={
+                "mimeType": "application/x-www-form-urlencoded",
+                "params": [{"name": "password", "value": "SECRET-pw"}],
+            },
+        ),
+        har_entry(
+            "GET",
+            "https://app.example.test/dashboard",
+            req_headers=cookie_header("session=SECRET-logon-1"),
+            body="dash",
+        ),
+        har_entry(
+            "POST",
+            "https://app.example.test/connect/endsession",
+            status=302,
+            req_headers=cookie_header("session=SECRET-logon-1"),
+            resp_headers=[{"name": "Location", "value": "/Account/LogOn"}],
+        ),
+        har_entry(
+            "GET",
+            "https://app.example.test/dashboard",
+            req_headers=cookie_header("session=SECRET-logon-1"),
+            body="dash",
+        ),
+    ]
+    report = report_from(entries)
+    assert "AUTH_SESSION_NOT_ROTATED" in codes(report)
+    assert "SESSION_REUSED_AFTER_LOGOUT" in codes(report)
+    events = [item["display_event"] for item in report["timeline"]]
+    assert "login_success" in events
+    assert "logout" in [item["event"] for item in report["timeline"]]
+
+
+def test_hyphenated_token_cookie_alone_proves_login_success():
+    entries = [
+        login_post(
+            status=200,
+            resp_headers=set_cookie_header(
+                "access-token=SECRET-hyphen-1; Path=/; Secure; HttpOnly"
+            ),
+            body="{}",
+        )
+    ]
+    report = report_from(entries)
+    assert report["timeline"][0]["display_event"] == "login_success"
+    assert "access-token" in report["summary"]["tracked_session_cookies"]
+    assert "theme" not in report["summary"]["tracked_session_cookies"]
+
+
+def test_blank_location_redirect_url_external_after_login_flagged():
+    entries = [
+        har_entry(
+            "GET",
+            "https://app.example.test/login",
+            resp_headers=set_cookie_header(
+                "session=SECRET-pre-1; Path=/; Secure; HttpOnly"
+            ),
+        ),
+        login_post(
+            status=302,
+            req_headers=cookie_header("session=SECRET-pre-1"),
+            resp_headers=[
+                {"name": "Location", "value": ""},
+                {
+                    "name": "Set-Cookie",
+                    "value": "session=SECRET-post-1; Path=/; Secure; HttpOnly",
+                },
+            ],
+        ),
+    ]
+    entries[1]["response"]["redirectURL"] = "https://evil.example.test/phish"
+    report = report_from(entries)
+    assert "POST_AUTH_EXTERNAL_REDIRECT" in codes(report)
+
+
+def test_refresh_grant_from_urlencoded_text_without_mime_type():
+    entries = [
+        har_entry(
+            "GET",
+            "https://api.example.test/me",
+            req_headers=[{"name": "Authorization", "value": "Bearer SECRET-ref-1"}],
+            body="{}",
+        ),
+        har_entry(
+            "POST",
+            "https://api.example.test/connect/token",
+            status=200,
+            req_headers=[{"name": "Authorization", "value": "Bearer SECRET-ref-1"}],
+            body='{"access_token": "SECRET-ref-1"}',
+            post={"text": "grant_type=refresh_token&refresh_token=SECRET-refresh-1"},
+        ),
+        har_entry(
+            "GET",
+            "https://api.example.test/me",
+            req_headers=[{"name": "Authorization", "value": "Bearer SECRET-ref-1"}],
+            body="{}",
+        ),
+    ]
+    report = report_from(entries)
+    assert report["timeline"][1]["event"] == "token_refresh"
+    assert codes(report) == []
+
+
+def test_ordinary_static_paths_and_theme_cookie_stay_unclassified():
+    token = _make_jwt({"alg": "none"}, {"sub": "user-1", "exp": 2000000000})
+    entries = [
+        har_entry(
+            "GET",
+            "https://app.example.test/static/help.js",
+            req_headers=cookie_header(f"theme={token}"),
+            resp_headers=set_cookie_header("theme=dark; Path=/"),
+            body="var x = 1;",
+        ),
+        har_entry(
+            "GET",
+            "https://app.example.test/catalog",
+            req_headers=cookie_header("theme=dark"),
+            body="catalog",
+        ),
+    ]
+    report = report_from(entries)
+    assert codes(report) == []
+    assert [item["event"] for item in report["timeline"]] == [None, None]
+    assert report["summary"]["tracked_session_cookies"] == []

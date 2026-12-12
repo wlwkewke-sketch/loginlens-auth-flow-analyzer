@@ -296,12 +296,16 @@ def _decode_jwt(value: str) -> tuple[dict, dict] | None:
 
     Only values that parse as three base64url segments whose first two
     decode to JSON objects, with a non-empty string ``alg`` header, count
-    as JWTs here. Opaque tokens with dots in them stay opaque.
+    as JWTs here. Opaque tokens with dots in them stay opaque. The third
+    segment may be empty only for an ``alg=none`` header, which is how an
+    unsigned token is serialised.
     """
     parts = value.strip().split(".")
-    if len(parts) != 3 or not all(parts):
+    if len(parts) != 3 or not parts[0] or not parts[1]:
         return None
-    if not all(re.fullmatch(r"[A-Za-z0-9_\-]+", part) for part in parts):
+    if not all(re.fullmatch(r"[A-Za-z0-9_\-]+", part) for part in parts[:2]):
+        return None
+    if parts[2] and not re.fullmatch(r"[A-Za-z0-9_\-]+", parts[2]):
         return None
     decoded: list[dict] = []
     for part in parts[:2]:
@@ -316,6 +320,8 @@ def _decode_jwt(value: str) -> tuple[dict, dict] | None:
         decoded.append(parsed)
     alg = decoded[0].get("alg")
     if not isinstance(alg, str) or not alg.strip():
+        return None
+    if not parts[2] and alg.strip().lower() != "none":
         return None
     return decoded[0], decoded[1]
 
@@ -1166,8 +1172,9 @@ def analyze_entries(
         )
 
     # --- JWT header/claims inspection (decode only) -------------------------
-    # Sources: Authorization credentials presented in requests, and
-    # token-shaped string values issued in JSON response bodies. Values are
+    # Sources: Authorization credentials presented in requests, tracked
+    # session-cookie values presented or set, and token-shaped string
+    # values issued in JSON response bodies. Values are
     # never shown; a token appears only as its fingerprint, with the header
     # alg, the payload claim names (not values), and the expiry state
     # relative to the HAR entry timestamp.
@@ -1255,6 +1262,12 @@ def analyze_entries(
                 candidates.append(("Authorization header", credential))
         for token_value in item.get("body_tokens") or []:
             candidates.append(("token-shaped JSON response value", token_value))
+        for kind, _name, _fp, cookie_value in presented_tracked(idx):
+            if kind == "cookie" and cookie_value:
+                candidates.append(("session cookie", cookie_value))
+        for cookie in entry.set_cookies:
+            if cookie.name in tracked_names and cookie.value:
+                candidates.append(("session cookie", cookie.value))
         seen_here: set[tuple[str, str]] = set()
         for source, token in candidates:
             if (source, token) in seen_here:

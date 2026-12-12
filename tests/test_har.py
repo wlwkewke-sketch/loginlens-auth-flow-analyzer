@@ -628,3 +628,86 @@ def test_har_path_object_is_accepted(tmp_path):
     )
     entries, malformed = load_har(har_path)
     assert len(entries) == 1 and malformed == []
+
+
+def test_logon_authentication_and_endsession_vocabulary():
+    assert keyword_category("/logon") == "login"
+    assert keyword_category("/Account/LogOn") == "login"
+    assert keyword_category("/authentication") == "login"
+    assert keyword_category("/api/authentication") == "login"
+    assert keyword_category("/connect/endsession") == "logout"
+    assert keyword_category("/endsession") == "logout"
+    assert keyword_category("/end-session") == "logout"
+    assert keyword_category("/end_session") == "logout"
+
+
+def test_added_vocabulary_leaves_ordinary_paths_unclassified():
+    # Only whole anchored tokens count: longer words that merely contain
+    # one of the new tokens, and ordinary asset paths, stay unclassified.
+    assert keyword_category("/catalog") is None
+    assert keyword_category("/prologin") is None
+    assert keyword_category("/prologon") is None
+    assert keyword_category("/proauthentication") is None
+    assert keyword_category("/static") is None
+    assert keyword_category("/static/theme.css") is None
+    assert keyword_category("/static/help.js") is None
+    assert keyword_category("/session") is None
+    assert keyword_category("/end") is None
+
+
+def test_hyphenated_and_underscore_token_cookie_names_tracked_theme_not():
+    config = ClassifierConfig()
+    for name in (
+        "access-token",
+        "refresh-token",
+        "refresh_token",
+        "refreshtoken",
+        "refreshToken",
+        "id-token",
+        "id_token",
+        "idtoken",
+        "idToken",
+    ):
+        assert is_tracked_cookie_name(name, config), name
+    assert not is_tracked_cookie_name("theme", config)
+    assert not is_tracked_cookie_name("theme_token", config)
+
+
+def test_blank_location_falls_back_to_redirect_url():
+    raw = {
+        "request": {
+            "method": "POST",
+            "url": "https://app.example.test/login",
+            "headers": [],
+            "cookies": [],
+        },
+        "response": {
+            "status": 302,
+            "headers": [{"name": "Location", "value": "  "}],
+            "cookies": [],
+            "content": {"text": ""},
+            "redirectURL": "https://evil.example.test/phish",
+        },
+    }
+    entry = parse_entry(raw, 0)
+    assert isinstance(entry, Entry)
+    assert entry.location == "https://evil.example.test/phish"
+
+
+def test_urlencoded_post_text_without_mime_type_is_parsed():
+    raw = {
+        "request": {
+            "method": "POST",
+            "url": "https://api.example.test/connect/token",
+            "headers": [],
+            "cookies": [],
+            "postData": {
+                "text": "grant_type=refresh_token&refresh_token=SECRET-refresh-1"
+            },
+        },
+        "response": {"status": 200, "headers": [], "cookies": [], "content": {"text": "{}"}},
+    }
+    entry = parse_entry(raw, 0)
+    assert isinstance(entry, Entry)
+    assert ("grant_type", "refresh_token") in entry.post_params
+    assert ("refresh_token", "SECRET-refresh-1") in entry.post_params

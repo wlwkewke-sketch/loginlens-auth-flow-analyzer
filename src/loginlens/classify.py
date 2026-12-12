@@ -16,9 +16,17 @@ from urllib.parse import unquote
 
 from loginlens import _safe_json as safe_json
 
-_LOGIN_TOKENS = {"login", "signin", "sign_in", "log_in", "authenticate"}
+_LOGIN_TOKENS = {
+    "login",
+    "signin",
+    "sign_in",
+    "log_in",
+    "authenticate",
+    "logon",
+    "authentication",
+}
 _MFA_TOKENS = {"mfa", "2fa", "otp", "totp", "twofactor", "authenticator"}
-_LOGOUT_TOKENS = {"logout", "signout"}
+_LOGOUT_TOKENS = {"logout", "signout", "endsession"}
 _REFRESH_TOKENS = {"refresh"}
 
 # Whole-name (case-insensitive) cookie names that are session cookies in
@@ -39,6 +47,13 @@ _KNOWN_SESSION_NAMES = {
     "authtoken",
     "access_token",
     "accesstoken",
+    "access-token",
+    "refresh-token",
+    "refresh_token",
+    "refreshtoken",
+    "id-token",
+    "id_token",
+    "idtoken",
     "jwt",
     "token",
     "bearer",
@@ -440,7 +455,12 @@ def keyword_category(path: str) -> str | None:
         or ("forgot" in tokens and "password" in tokens)
     ):
         return "password_reset"
-    if tokens & _LOGOUT_TOKENS or {"sign", "out"} <= tokens or {"log", "out"} <= tokens:
+    if (
+        tokens & _LOGOUT_TOKENS
+        or {"sign", "out"} <= tokens
+        or {"log", "out"} <= tokens
+        or {"end", "session"} <= tokens
+    ):
         return "logout"
     if (tokens & _MFA_TOKENS) or {"two", "factor"} <= tokens:
         return "mfa"

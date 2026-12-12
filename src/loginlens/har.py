@@ -522,6 +522,13 @@ def parse_entry(raw: object, har_index: int) -> Entry | MalformedEntry:
                     parsed_body = None
                 if isinstance(parsed_body, dict):
                     post_params.extend((str(key), "") for key in parsed_body)
+                elif parsed_body is None and "=" in text:
+                    # A urlencoded body whose mimeType is missing or wrong
+                    # is not JSON; use its pairs so a refresh grant there
+                    # is still recognised as one.
+                    pairs = parse_qsl(text, keep_blank_values=True)
+                    if pairs:
+                        post_params.extend(pairs)
 
     from_headers: list[tuple[str, str]] = []
     for header_value in header_values(request.get("headers"), "cookie"):
@@ -564,7 +571,8 @@ def parse_entry(raw: object, har_index: int) -> Entry | MalformedEntry:
 
     location_values = header_values(response.get("headers"), "location")
     location = location_values[0] if location_values else None
-    if location is None:
+    if location is None or not location.strip():
+        location = None
         redirect_url = response.get("redirectURL")
         if isinstance(redirect_url, str) and redirect_url.strip():
             location = redirect_url
